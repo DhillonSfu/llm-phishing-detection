@@ -1,0 +1,615 @@
+=====COMMIT Add verification against the course report
+=====FILE results/report_values.json
+{
+  "source": "Tables 1-3 and section 4.4 of the course report, December 8, 2026",
+  "experiment_a": {
+    "columns": ["machine f1", "machine recall", "machine fpr", "machine auroc", "human f1", "human recall", "human fpr", "human auroc"],
+    "LR": {
+      "Human only": [0.609, 0.817, 0.876, 0.491, 0.929, 0.958, 0.074, 0.992],
+      "Machine only": [0.976, 0.980, 0.028, 0.997, 0.571, 0.960, 0.960, 0.485],
+      "Confounded": [0.667, 0.993, 0.995, 0.600, 0.500, 0.337, 0.001, 0.969],
+      "Balanced": [0.929, 0.924, 0.065, 0.983, 0.923, 0.944, 0.071, 0.990]
+    },
+    "MNB": {
+      "Human only": [0.635, 0.888, 0.918, 0.518, 0.956, 0.964, 0.036, 0.995],
+      "Machine only": [0.965, 0.955, 0.024, 0.993, 0.550, 0.860, 0.864, 0.545],
+      "Confounded": [0.669, 1.000, 1.000, 0.639, 0.752, 0.609, 0.007, 0.977],
+      "Balanced": [0.911, 0.941, 0.126, 0.972, 0.926, 0.958, 0.079, 0.993]
+    }
+  },
+  "experiment_b": {
+    "columns": ["GPT-4.1 f1", "GPT-4.1 auroc", "DeepSeek 3.2 f1", "DeepSeek 3.2 auroc", "Llama 3.3 70B f1", "Llama 3.3 70B auroc"],
+    "LR": {
+      "Target represented": [0.971, 0.989, 0.959, 0.979, 0.928, 0.963],
+      "GPT-4.1 only": [null, null, 0.920, 0.976, 0.652, 0.933],
+      "DeepSeek 3.2 only": [0.964, 0.984, null, null, 0.660, 0.914],
+      "Llama 3.3 70B only": [0.927, 0.970, 0.886, 0.942, null, null],
+      "Other two pooled": [0.948, 0.982, 0.917, 0.960, 0.670, 0.921]
+    },
+    "GNB": {
+      "Target represented": [0.989, 0.999, 0.989, 0.999, 0.982, 0.998],
+      "GPT-4.1 only": [null, null, 0.987, 0.998, 0.838, 0.983],
+      "DeepSeek 3.2 only": [0.973, 0.997, null, null, 0.700, 0.965],
+      "Llama 3.3 70B only": [0.819, 0.963, 0.731, 0.965, null, null],
+      "Other two pooled": [0.960, 0.991, 0.972, 0.996, 0.810, 0.975]
+    }
+  },
+  "recalibration": {
+    "columns": [0, 25, 50, 100, 200],
+    "LR": {
+      "Single source": [0.835, 0.903, 0.910, 0.916, 0.916],
+      "Pooled": [0.845, 0.904, 0.912, 0.918, 0.916]
+    },
+    "GNB": {
+      "Single source": [0.841, 0.920, 0.931, 0.932, 0.936],
+      "Pooled": [0.914, 0.945, 0.952, 0.951, 0.952]
+    }
+  },
+  "feature_shift": {
+    "columns": ["GPT-4.1", "DeepSeek 3.2", "Llama 3.3 70B"],
+    "time_pressure_density": [0.91, 1.01, 0.21],
+    "mean_word_len": [1.04, 1.15, 0.49],
+    "cta_density": [1.35, 1.22, 0.74],
+    "first_person_ratio": [-0.15, -0.40, 0.61]
+  }
+}
+=====FILE src/phishstudy/verify.py
+"""Compare calculated results with the values printed in the course report."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+
+from .experiment_b import by_setting
+
+
+def compare(results: Path) -> pd.DataFrame:
+    """Return every reported value next to its reproduced value."""
+    report = json.loads((results / "report_values.json").read_text())
+    rows = []
+
+    def add(table: str, item: str, reported: float | None, reproduced: float, digits: int = 3):
+        if reported is None:
+            return
+        # A printed value can differ from the exact one by half of its last digit.
+        matches = abs(reported - reproduced) <= 0.5 * 10**-digits + 1e-6
+        rows.append((table, item, reported, reproduced, matches))
+
+    section = report["experiment_a"]
+    folds = pd.read_csv(results / "experiment_a" / "folds.csv")
+    means = folds.groupby(["model", "condition", "author"]).mean(numeric_only=True)
+    for model in ("LR", "MNB"):
+        for condition, values in section[model].items():
+            for column, value in zip(section["columns"], values, strict=True):
+                author, metric = column.split()
+                found = means.loc[(model, condition, author), metric]
+                add("Experiment A", f"{model}, {condition}, {column}", value, found)
+
+    section = report["experiment_b"]
+    splits = pd.read_csv(results / "experiment_b" / "splits.csv")
+    default = splits[splits.budget == 0]
+    means = default.groupby(["model", "condition", "target"]).mean(numeric_only=True)
+    for model in ("LR", "GNB"):
+        for condition, values in section[model].items():
+            for column, value in zip(section["columns"], values, strict=True):
+                target, metric = column.rsplit(" ", 1)
+                if value is not None:
+                    found = means.loc[(model, condition, target), metric]
+                    add("Experiment B", f"{model}, {condition}, {column}", value, found)
+
+    section = report["recalibration"]
+    settings = by_setting(splits)
+    for model in ("LR", "GNB"):
+        for setting, values in section[model].items():
+            for budget, value in zip(section["columns"], values, strict=True):
+                found = settings.loc[(model, setting, budget), "f1"]
+                item = f"{model}, {setting}, {budget} labelled per class"
+                add("Recalibration", item, value, found)
+
+    section = report["feature_shift"]
+    shift = pd.read_csv(results / "experiment_b" / "feature_shift.csv", index_col="feature")
+    for feature in shift.index.intersection(list(section)):
+        for generator, value in zip(section["columns"], section[feature], strict=True):
+            found = shift.loc[feature, generator]
+            add("Feature shift", f"{feature}, {generator}", value, found, digits=2)
+
+    return pd.DataFrame(rows, columns=["table", "item", "reported", "reproduced", "matches"])
+=====FILE tests/test_results.py
+"""Checks on the published aggregate results. They need no dataset."""
+
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from phishstudy import cli, figures, site
+from phishstudy.verify import compare
+
+RESULTS = Path(__file__).parents[1] / "results"
+
+
+def test_published_results_match_the_report():
+    table = compare(RESULTS)
+    assert len(table) == 144
+    assert table.matches.all(), table[~table.matches].to_string()
+
+
+def test_a_changed_result_is_caught(tmp_path):
+    shutil.copytree(RESULTS, tmp_path / "results")
+    path = tmp_path / "results" / "experiment_a" / "folds.csv"
+    folds = pd.read_csv(path)
+    folds["fpr"] += 0.01
+    folds.to_csv(path, index=False)
+    assert not compare(tmp_path / "results").matches.all()
+
+
+def test_no_published_file_contains_email_text():
+    names = "seed fold n model condition author phishing target budget setting feature grouped"
+    numbers = "f1 recall precision fpr auroc error_rate low high GPT-4.1"
+    columns = {*names.split(), *numbers.split(), "DeepSeek 3.2", "Llama 3.3 70B"}
+    for path in RESULTS.rglob("*.csv"):
+        assert set(pd.read_csv(path)) <= columns, path
+
+
+def test_figures_and_page_data_are_drawn(tmp_path):
+    paths = figures.draw_all(RESULTS, tmp_path)
+    assert len(paths) == 6
+    assert all(path.stat().st_size > 10_000 for path in paths)
+    assert site.write_data(RESULTS, tmp_path).read_text().startswith("window.STUDY = {")
+
+
+def test_missing_data_exits_with_a_message(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--data", str(tmp_path), "run-a"])
+    assert "phishstudy download" in capsys.readouterr().err
+=====COMMIT Add figures and command line
+=====FILE src/phishstudy/figures.py
+"""Draw every figure from the aggregate results."""
+
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Rectangle
+
+from .data import GENERATORS
+from .experiment_a import CONDITIONS
+from .experiment_b import by_setting
+
+INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+BLUES = LinearSegmentedColormap.from_list("blues", ["#f3f8fe", "#84b9f3", "#257de0", "#0e3d7e"])
+STYLE = {
+    "font.family": "DejaVu Sans",
+    "font.size": 11,
+    "text.color": INK,
+    "axes.edgecolor": GRID,
+    "axes.labelcolor": MUTED,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.titlesize": 12,
+    "axes.titleweight": "bold",
+    "axes.titlelocation": "left",
+    "axes.titlepad": 12,
+    "xtick.color": MUTED,
+    "ytick.color": INK,
+    "xtick.major.size": 0,
+    "ytick.major.size": 0,
+    "legend.frameon": False,
+}
+TARGETS = list(GENERATORS.values())
+MODEL_NAMES = {
+    "LR": "Logistic regression",
+    "MNB": "Multinomial naive Bayes",
+    "GNB": "Gaussian naive Bayes",
+}
+
+
+def draw_all(results: Path, out: Path) -> list[Path]:
+    out.mkdir(parents=True, exist_ok=True)
+    errors = pd.read_csv(results / "experiment_a" / "error_rates.csv")
+    splits = pd.read_csv(results / "experiment_b" / "splits.csv")
+    shift = pd.read_csv(results / "experiment_b" / "feature_shift.csv", index_col="feature")
+    plots = {
+        "design": design(),
+        "shortcut": shortcut(errors),
+        "training-mix": training_mix(errors),
+        "transfer": transfer(splits),
+        "recalibration": recalibration(splits),
+        "feature-shift": feature_shift(shift),
+    }
+    paths = []
+    for name, figure in plots.items():
+        path = out / f"{name}.png"
+        figure.savefig(path, dpi=180, facecolor="white", metadata={"Software": None})
+        plt.close(figure)
+        paths.append(path)
+    return paths
+
+
+def _figure(title: str, note: str, size: tuple[float, float], **grid):
+    plt.rcParams.update(STYLE)
+    figure, axes = plt.subplots(figsize=size, **grid)
+    height = size[1]
+    figure.text(0.02, 1 - 0.3 / height, title, size=15, weight="bold", va="center")
+    figure.text(0.02, 1 - 0.62 / height, note, size=10.5, color=MUTED, va="center")
+    return figure, axes
+
+
+def design() -> plt.Figure:
+    """Which emails each condition trains on."""
+    figure, axes = _figure(
+        "Two experiments, two different questions",
+        "Blue squares are used for training. Dashed outlines are what the model is tested on.",
+        (10, 6.4),
+        nrows=2,
+        ncols=4,
+        height_ratios=[1.6, 1],
+    )
+    figure.subplots_adjust(left=0.11, right=0.98, top=0.76, bottom=0.05, hspace=0.75, wspace=0.18)
+
+    def cell(axis, x, y, used, tested, label="", size=11):
+        axis.add_patch(Rectangle((x, y), 0.95, 0.94, fc=BLUE if used else "#f1f1f1", lw=0))
+        if tested:
+            box = Rectangle((x + 0.05, y + 0.05), 0.84, 0.84, fc="none", ls="--", lw=1.4)
+            box.set_edgecolor("white" if used else MUTED)
+            axis.add_patch(box)
+        axis.text(x + 0.47, y + 0.47, label, ha="center", va="center", color="white", size=size)
+
+    for axis, (name, used) in zip(axes[0], CONDITIONS.items(), strict=True):
+        for row, author in enumerate(("machine", "human")):
+            for column in (0, 1):
+                share = str(716 // len(used)) if (author, column) in used else ""
+                cell(axis, column, row, bool(share), True, share)
+        axis.set(xlim=(0, 2), ylim=(0, 2), xticks=[0.47, 1.47], yticks=[0.47, 1.47], title=name)
+        axis.set_xticklabels(["Legitimate", "Phishing"])
+        axis.set_yticklabels(["Machine", "Human"] if axis is axes[0, 0] else [])
+    settings = {
+        "Target included": [0, 3],
+        "One other": [0, 1],
+        "Two others pooled": [0, 1, 2],
+    }
+    for axis, (name, used) in zip(axes[1], settings.items(), strict=False):
+        for column in range(4):
+            half = name.startswith("Two") and column > 0
+            share = ("621" if half else "1,242") if column in used else ""
+            cell(axis, column, 0, column in used, column in (0, 3), share, size=8.5)
+        axis.set(xlim=(0, 4), ylim=(0, 1), yticks=[], title=name)
+        axis.set_xticks([0.47, 1.47, 2.47, 3.47], ["Human", "GPT", "Deep\nSeek", "Llama"], size=9)
+    axes[1, 3].axis("off")
+    axes[1, 3].text(
+        0, 0.5, "Shown with Llama as the\ntarget. GPT and DeepSeek\nare each the target too.",
+        color=MUTED, size=9.5, va="center",
+    )  # fmt: skip
+    for axis in axes.flat:
+        axis.spines[:].set_visible(False)
+    figure.text(0.02, 0.845, "A  Phishing or legitimate?", size=12, color=BLUE, weight="bold")
+    figure.text(0.02, 0.325, "B  Human or machine? (all phishing)", size=12, color=BLUE,
+                weight="bold")  # fmt: skip
+    return figure
+
+
+def shortcut(errors: pd.DataFrame) -> plt.Figure:
+    """The main finding: error rates for confounded and balanced training."""
+    figure, axes = _figure(
+        "Changing only the training mix removes two opposite failures",
+        "Logistic regression trained on 716 emails either way. Lines are 95% intervals.",
+        (10, 4.3),
+        ncols=2,
+        sharex=True,
+        sharey=True,
+    )
+    figure.subplots_adjust(left=0.14, right=0.97, top=0.7, bottom=0.2, wspace=0.12)
+    rows = errors[errors.model == "LR"].set_index(["condition", "author", "phishing"])
+    titles = ("Legitimate email wrongly flagged", "Phishing email missed")
+    for axis, phishing, title in zip(axes, (0, 1), titles, strict=True):
+        for y, author in ((1, "machine"), (0, "human")):
+            for offset, name, color in ((0.2, "Confounded", ORANGE), (-0.2, "Balanced", BLUE)):
+                row = rows.loc[(name, author, phishing)] * 100
+                axis.barh(y + offset, row.error_rate, 0.34, color=color, label=name)
+                axis.plot([row.low, row.high], [y + offset] * 2, color=INK, lw=1.3)
+                end = max(row.high, row.error_rate) + 1.5
+                label = f"{row.error_rate:.1f}%"
+                axis.text(end, y + offset, label, va="center", weight="bold")
+        axis.set(xlim=(0, 118), yticks=[0, 1], xticks=range(0, 101, 25), title=title)
+        axis.set_yticklabels(["Written by\nhumans", "Written by\nmachines"])
+        axis.xaxis.set_major_formatter("{x:.0f}%")
+        axis.grid(axis="x", color=GRID, lw=0.8)
+        axis.set_axisbelow(True)
+    handles, labels = axes[0].get_legend_handles_labels()
+    names = [f"{labels[0]} (human = legitimate, machine = phishing)", f"{labels[1]} (every mix)"]
+    figure.legend(handles[:2], names, loc="lower left", bbox_to_anchor=(0.13, 0), ncols=2)
+    return figure
+
+
+def training_mix(errors: pd.DataFrame) -> plt.Figure:
+    """Error rates for every condition and both classifiers."""
+    figure, axes = _figure(
+        "Only the balanced mix works on all four kinds of email",
+        "Share of held-out emails classified wrongly. Darker is worse.",
+        (10, 4.6),
+        ncols=2,
+        sharey=True,
+    )
+    figure.subplots_adjust(left=0.14, right=0.98, top=0.72, bottom=0.17, wspace=0.06)
+    columns = [("human", 0), ("machine", 0), ("human", 1), ("machine", 1)]
+    names = ["Human\nlegitimate", "Machine\nlegitimate", "Human\nphishing", "Machine\nphishing"]
+    for axis, model in zip(axes, ("LR", "MNB"), strict=True):
+        table = errors[errors.model == model].pivot(
+            index="condition", columns=["author", "phishing"], values="error_rate"
+        )
+        values = table.loc[list(CONDITIONS), columns].to_numpy() * 100
+        _heatmap(axis, values, "{:.1f}%", list(CONDITIONS), names, 0, 100)
+        axis.set_title(MODEL_NAMES[model])
+    return figure
+
+
+def transfer(splits: pd.DataFrame) -> plt.Figure:
+    """F1 falls on an unseen generator while AUROC stays high."""
+    figure, axes = _figure(
+        "An unseen generator hurts F1 far more than ranking",
+        "Mean of five splits at the default threshold. All four panels share one colour scale.",
+        (10, 7.4),
+        nrows=2,
+        ncols=2,
+        sharex=True,
+        sharey=True,
+    )
+    figure.subplots_adjust(left=0.2, right=0.98, top=0.83, bottom=0.07, hspace=0.25, wspace=0.05)
+    order = ["Target represented", *[f"{name} only" for name in TARGETS], "Other two pooled"]
+    default = splits[splits.budget == 0]
+    for row, model in zip(axes, ("LR", "GNB"), strict=True):
+        for axis, metric, label in zip(row, ("f1", "auroc"), ("F1", "AUROC"), strict=True):
+            table = default[default.model == model].pivot_table(
+                index="condition", columns="target", values=metric
+            )
+            values = table.loc[order, TARGETS].to_numpy()
+            columns = [f"Tested on\n{name}" for name in TARGETS]
+            _heatmap(axis, values, "{:.3f}", order, columns, 0.6, 1.0)
+            axis.set_title(f"{MODEL_NAMES[model]}: {label}")
+    return figure
+
+
+def recalibration(splits: pd.DataFrame) -> plt.Figure:
+    """How many labelled emails it takes to reset the threshold, and what it costs."""
+    figure, axes = _figure(
+        "Resetting the threshold wins back much of the lost F1, at a cost",
+        "Only the threshold is reset. False alarms are human phishing called machine-written.",
+        (10, 6.6),
+        nrows=2,
+        ncols=2,
+        sharex=True,
+        sharey="row",
+    )
+    figure.subplots_adjust(left=0.08, right=0.98, top=0.82, bottom=0.15, hspace=0.32, wspace=0.08)
+    means = by_setting(splits)
+    budgets = sorted(splits.budget.unique())
+    positions = np.arange(len(budgets))
+    labels = {"f1": "F1", "fpr": "false alarms"}
+    for column, model in enumerate(("LR", "GNB")):
+        for row, (metric, label) in enumerate(labels.items()):
+            axis = axes[row, column]
+            scale = 100 if metric == "fpr" else 1
+            for setting, color in (("Single source", ORANGE), ("Pooled", BLUE)):
+                values = means.loc[(model, setting), metric].reindex(budgets) * scale
+                axis.plot(positions, values, "-o", color=color, lw=2, ms=8, mec="white", mew=1.5,
+                          label=f"{setting} training", clip_on=False)  # fmt: skip
+            reference = means.loc[(model, "Represented", 0), metric] * scale
+            axis.axhline(reference, color=MUTED, lw=1.5, ls=(0, (6, 4)), label="Target in training")
+            axis.set_title(f"{MODEL_NAMES[model]}: {label}", size=10.5)
+            axis.grid(axis="y", color=GRID, lw=0.8)
+            axis.spines[["left"]].set_visible(False)
+            axis.set_xticks(positions, budgets)
+    axes[0, 0].set_ylim(0.8, 1.0)
+    axes[1, 0].set_ylim(0, 16)
+    axes[1, 0].yaxis.set_major_formatter("{x:.0f}%")
+    for axis in axes[1]:
+        axis.set_xlabel("Labelled emails per class")
+    handles, names = axes[0, 0].get_legend_handles_labels()
+    figure.legend(handles, names, loc="lower left", bbox_to_anchor=(0.07, 0), ncols=3)
+    return figure
+
+
+def feature_shift(shift: pd.DataFrame) -> plt.Figure:
+    """Where Llama's style differs from the other two generators."""
+    names = {
+        "cta_density": "Calls to action",
+        "time_pressure_density": "Time pressure",
+        "authority_density": "Appeals to authority",
+        "mean_word_len": "Word length",
+        "urgency_density": "Urgency words",
+        "first_person_ratio": "First-person pronouns",
+        "clause_density": "Clauses per sentence",
+        "ttr": "Vocabulary variety",
+    }
+    figure, axis = _figure(
+        "Llama's phishing is less pushy than GPT's or DeepSeek's",
+        "Difference from human phishing in standard deviations. Eight of the 17 features.",
+        (10, 5),
+    )
+    figure.subplots_adjust(left=0.21, right=0.97, top=0.82, bottom=0.2)
+    rows = np.arange(len(names))[::-1]
+    table = shift.loc[list(names), TARGETS]
+    axis.hlines(rows, table.min(axis=1), table.max(axis=1), color=GRID, lw=3, zorder=1)
+    for name, color in zip(TARGETS, (BLUE, AQUA, ORANGE), strict=True):
+        axis.scatter(table[name], rows, s=95, color=color, ec="white", lw=1.5, label=name, zorder=3)
+    axis.axvline(0, color=MUTED, lw=1.2, zorder=2)
+    axis.text(0.02, len(names) - 0.4, "same as humans", color=MUTED, size=9.5)
+    axis.set(yticks=rows, ylim=(-0.6, len(names) - 0.1), xlabel="Standard deviations")
+    axis.set_yticklabels(names.values())
+    axis.spines[["left"]].set_visible(False)
+    axis.grid(axis="x", color=GRID, lw=0.8)
+    axis.set_axisbelow(True)
+    figure.legend(loc="lower left", bbox_to_anchor=(0.2, 0), ncols=3)
+    return figure
+
+
+def _heatmap(axis, values, text, rows, columns, low, high) -> None:
+    shown = np.ma.masked_invalid(values)
+    axis.pcolormesh(shown, cmap=BLUES, vmin=low, vmax=high, edgecolors="white", linewidth=2)
+    for (row, column), value in np.ndenumerate(values):
+        if np.isnan(value):
+            axis.text(column + 0.5, row + 0.5, "–", ha="center", va="center", color=MUTED)
+            continue
+        dark = (value - low) / (high - low) > 0.5
+        axis.text(column + 0.5, row + 0.5, text.format(value), ha="center", va="center",
+                  color="white" if dark else INK)  # fmt: skip
+    axis.set_xticks(np.arange(len(columns)) + 0.5, columns, size=9.5)
+    axis.set_yticks(np.arange(len(rows)) + 0.5, rows)
+    axis.set_ylim(len(rows), 0)
+    axis.spines[:].set_visible(False)
+=====FILE src/phishstudy/site.py
+"""Turn the aggregate results into the data file behind the web page."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+
+
+def write_data(results: Path, site: Path) -> Path:
+    """Write docs/data.js. It holds rates and averages only, never email text."""
+    errors = pd.read_csv(results / "experiment_a" / "error_rates.csv")
+    splits = pd.read_csv(results / "experiment_b" / "splits.csv")
+    keys = ["model", "condition", "target", "budget"]
+    transfer = splits.groupby(keys, sort=False)[["f1", "recall", "fpr", "auroc"]].mean()
+    content = {
+        "errors": errors.round(6).to_dict("records"),
+        "transfer": transfer.reset_index().round(6).to_dict("records"),
+    }
+    path = site / "data.js"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("window.STUDY = " + json.dumps(content, separators=(",", ":")) + ";\n")
+    return path
+=====FILE src/phishstudy/cli.py
+"""Command line: download the data, run the experiments, check and draw the results."""
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from . import data, experiment_a, experiment_b, figures, site, verify
+
+log = logging.getLogger("phishstudy")
+
+
+def save(table: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(path, index=False, float_format="%.6f", lineterminator="\n")
+    log.info("Wrote %s (%d rows)", path, len(table))
+
+
+def save_counts(results: Path, name: str, counts: dict) -> None:
+    """Record dataset sizes, keeping what the other experiment recorded."""
+    path = results / "dataset_counts.json"
+    recorded = json.loads(path.read_text()) if path.exists() else {}
+    recorded[name] = {str(key): int(value) for key, value in counts.items()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
+
+
+def download(args: argparse.Namespace) -> None:
+    for name, archive in (("greco", args.greco_zip), ("gutierrez", args.gutierrez_zip)):
+        data.prepare(name, args.data, archive)
+        log.info("%s: checksum matches, files are ready", name)
+
+
+def run_a(args: argparse.Namespace) -> None:
+    emails = data.load_greco(args.data)
+    emails["group"] = data.near_duplicate_groups(emails.text)
+    kind = emails.author + " " + emails.phishing.map({0: "legitimate", 1: "phishing"})
+    save_counts(args.results, "greco", kind.value_counts())
+    out = args.results / "experiment_a"
+    seeds = []
+    for seed in experiment_a.SEEDS:
+        log.info("Experiment A, seed %d", seed)
+        predictions = experiment_a.predict_all(emails, seed)
+        seeds.append(experiment_a.score(predictions, ["seed", "model", "condition", "author"]))
+        if seed == experiment_a.SEEDS[0]:
+            keys = ["fold", "model", "condition", "author"]
+            save(experiment_a.score(predictions, keys), out / "folds.csv")
+            save(experiment_a.bootstrap_intervals(predictions), out / "error_rates.csv")
+    save(pd.concat(seeds), out / "seeds.csv")
+
+
+def run_b(args: argparse.Namespace) -> None:
+    emails = data.load_gutierrez(args.data)
+    kind = emails.source.map(data.GENERATORS).fillna("Human")
+    save_counts(args.results, "gutierrez", kind.value_counts())
+    out = args.results / "experiment_b"
+    save(experiment_b.feature_shift(emails), out / "feature_shift.csv")
+    splits = []
+    for seed in experiment_b.SEEDS:
+        log.info("Experiment B, seed %d", seed)
+        splits.append(experiment_b.run_split(emails, seed))
+    save(pd.concat(splits), out / "splits.csv")
+
+    # Added after the course: do near-copies shared by training and test change the result?
+    emails["group"] = data.near_duplicate_groups(emails.text)
+    checks = []
+    for group in (False, True):
+        for seed in experiment_b.SEEDS:
+            log.info("Near-copy check, grouped=%s, seed %d", group, seed)
+            split = experiment_b.run_split(emails, seed, size=1200, budgets=(100,), group=group)
+            checks.append(split.assign(grouped=group))
+    tables = [
+        experiment_b.by_setting(part).reset_index().assign(grouped=group)
+        for group, part in pd.concat(checks).groupby("grouped")
+    ]
+    save(pd.concat(tables), out / "near_copy_check.csv")
+
+
+def check(args: argparse.Namespace) -> None:
+    table = verify.compare(args.results)
+    for name, group in table.groupby("table", sort=False):
+        largest = (group.reported - group.reproduced).abs().max()
+        print(f"{name:14} {group.matches.sum():3}/{len(group)} match  largest gap {largest:.5f}")
+    wrong = table[~table.matches]
+    if len(wrong):
+        print(wrong.to_string(index=False))
+        sys.exit(1)
+
+
+def draw(args: argparse.Namespace) -> None:
+    for path in figures.draw_all(args.results, args.figures):
+        log.info("Drew %s", path)
+    log.info("Wrote %s", site.write_data(args.results, args.site))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="phishstudy", description=__doc__)
+    parser.add_argument("--data", type=Path, default=Path("data"), help="dataset folder")
+    parser.add_argument("--results", type=Path, default=Path("results"), help="results folder")
+    commands = parser.add_subparsers(required=True, metavar="command")
+    command = commands.add_parser("download", help="download both datasets and check them")
+    command.add_argument("--greco-zip", type=Path, help="use this archive instead of downloading")
+    command.add_argument("--gutierrez-zip", type=Path, help="use this archive instead")
+    command.set_defaults(run=download)
+    commands.add_parser("run-a", help="authorship shortcut").set_defaults(run=run_a)
+    commands.add_parser("run-b", help="unseen generators").set_defaults(run=run_b)
+    commands.add_parser("verify", help="compare with the report").set_defaults(run=check)
+    command = commands.add_parser("figures", help="draw the figures and update the web page")
+    command.add_argument("--figures", type=Path, default=Path("docs/figures"))
+    command.add_argument("--site", type=Path, default=Path("docs"))
+    command.set_defaults(run=draw)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        args.run(args)
+    except data.DatasetError as error:
+        parser.exit(2, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()
