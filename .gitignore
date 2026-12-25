@@ -1,0 +1,10 @@
+# Datasets stay local. Never commit email text.
+/data/*
+!/data/README.md
+*.zip
+
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/

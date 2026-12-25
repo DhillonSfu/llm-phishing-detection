@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phishstudy"
+version = "1.0.0"
+description = "Authorship shortcuts and generator shift in phishing detection"
+authors = [{ name = "Parmvir Singh Dhillon" }, { name = "Ahmed Mohamad" }]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.10",
+    "numpy>=2.3",
+    "pandas>=2.2,<3",
+    "scikit-learn>=1.8,<1.9",
+    "scipy>=1.17",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9", "ruff>=0.17"]
+
+[project.scripts]
+phishstudy = "phishstudy.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
