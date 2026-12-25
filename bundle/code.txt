@@ -1,0 +1,771 @@
+=====COMMIT Add dataset checks, cleaning and project setup
+=====FILE pyproject.toml
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phishstudy"
+version = "1.0.0"
+description = "Authorship shortcuts and generator shift in phishing detection"
+authors = [{ name = "Parmvir Singh Dhillon" }, { name = "Ahmed Mohamad" }]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.10",
+    "numpy>=2.3",
+    "pandas>=2.2,<3",
+    "scikit-learn>=1.8,<1.9",
+    "scipy>=1.17",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9", "ruff>=0.17"]
+
+[project.scripts]
+phishstudy = "phishstudy.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+=====FILE requirements.txt
+# Exact versions used for the published results (Python 3.12).
+matplotlib==3.11.2
+numpy==2.3.5
+pandas==2.2.3
+pytest==9.2.0
+ruff==0.17.8
+scikit-learn==1.8.0
+scipy==1.17.0
+=====FILE .gitignore
+# Datasets stay local. Never commit email text.
+/data/*
+!/data/README.md
+*.zip
+
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+=====FILE src/phishstudy/__init__.py
+"""Authorship shortcuts and generator shift in phishing detection."""
+=====FILE src/phishstudy/data.py
+"""Download, check, load and clean the two public datasets."""
+
+import hashlib
+import html
+import re
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.sparse.csgraph import connected_components
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.neighbors import NearestNeighbors
+
+
+class DatasetError(RuntimeError):
+    """A dataset is missing, damaged or not in the expected format."""
+
+
+@dataclass(frozen=True)
+class Source:
+    url: str
+    sha256: str
+    files: tuple[str, ...]
+
+
+# Only the files the experiments read are extracted.
+SOURCES = {
+    "greco": Source(
+        url="https://www.kaggle.com/api/v1/datasets/download/"
+        "francescogreco97/human-llm-generated-phishing-legitimate-emails",
+        sha256="fec7d291249d8f5701303bea690c79f0dd28e2d65bb524d1ad08ff91abea347d",
+        files=(
+            "human-generated/legit.csv",
+            "human-generated/phishing.csv",
+            "llm-generated/legit.csv",
+            "llm-generated/phishing.csv",
+        ),
+    ),
+    "gutierrez": Source(
+        url="https://zenodo.org/records/20250116/files/cross-model-phishing.zip?download=1",
+        sha256="8366769dd18e8c10a78dc5f30389caa70491116deeda8dd5ec27a361717c2d2d",
+        files=("data/corpus_features.csv",),
+    ),
+}
+
+GENERATORS = {
+    "gpt-4.1": "GPT-4.1",
+    "deepseek3.2": "DeepSeek 3.2",
+    "llama-3.3-70b": "Llama 3.3 70B",
+}
+
+FEATURES = [
+    "ttr",
+    "mean_word_len",
+    "mean_sentence_len_tokens",
+    "yules_k",
+    "clause_density",
+    "noun_ratio",
+    "verb_ratio",
+    "mean_parse_depth",
+    "imperative_count",
+    "first_person_ratio",
+    "second_person_ratio",
+    "politeness_density",
+    "urgency_density",
+    "url_density",
+    "cta_density",
+    "authority_density",
+    "time_pressure_density",
+]
+
+_NOISE = [
+    r"https?://\S+|www\.\S+",  # links
+    r"\S+@\S+",  # email addresses
+    r"<[^>]+>",  # HTML tags
+    r"\[[^\]]*\]",  # placeholders such as [Name]
+    r"\b\d+\b",  # standalone numbers
+]
+
+
+def prepare(name: str, data_dir: Path, archive: Path | None = None) -> None:
+    """Extract one dataset from a local archive, or download it first."""
+    source = SOURCES[name]
+    if archive is None:
+        archive = data_dir / f"{name}.zip"
+        if not archive.exists():
+            data_dir.mkdir(parents=True, exist_ok=True)
+            request = urllib.request.Request(source.url, headers={"User-Agent": "phishstudy"})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                archive.write_bytes(response.read())
+    elif not archive.exists():
+        raise DatasetError(f"Archive not found: {archive}")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != source.sha256:
+        raise DatasetError(
+            f"{archive} does not match the version used in the study.\n"
+            f"Expected SHA-256 {source.sha256}\nFound    SHA-256 {digest}"
+        )
+    with zipfile.ZipFile(archive) as bundle:
+        for member in source.files:
+            bundle.extract(member, data_dir / name)
+
+
+def clean_text(text: object) -> str:
+    """Lowercase and remove links, addresses, tags, placeholders and numbers."""
+    cleaned = html.unescape(str(text)).lower()
+    for pattern in _NOISE:
+        cleaned = re.sub(pattern, " ", cleaned)
+    return " ".join(cleaned.split())
+
+
+def load_greco(data_dir: Path) -> pd.DataFrame:
+    """Return one row per email: text, author (human/machine) and phishing (0/1).
+
+    Intent comes from the file an email is in, because the numeric labels in the
+    archive are inconsistent.
+    """
+    root = data_dir / "greco"
+    human_legit, human_phishing, machine_legit, machine_phishing = (
+        root / name for name in SOURCES["greco"].files
+    )
+    parts = [
+        _frame(_read(human_legit, ["body"]).body, "human", 0),
+        _frame(_read(human_phishing, ["body"]).body, "human", 1),
+        _frame(_read(machine_legit, ["text"]).text, "machine", 0),
+        _frame(_read_unquoted(machine_phishing), "machine", 1),
+    ]
+    return remove_duplicates(pd.concat(parts, ignore_index=True))
+
+
+def load_gutierrez(data_dir: Path) -> pd.DataFrame:
+    """Return phishing emails with 17 style features and machine (0/1)."""
+    path = data_dir / "gutierrez" / SOURCES["gutierrez"].files[0]
+    data = _read(path, ["text", "label_origin", "source", "category", *FEATURES])
+    unknown = set(data.loc[data.label_origin == "llm", "source"]) ^ set(GENERATORS)
+    if unknown:
+        raise DatasetError(f"Unexpected or missing generators in {path}: {sorted(unknown)}")
+    data["text"] = data.text.map(clean_text)
+    data["machine"] = (data.label_origin == "llm").astype(int)
+    # Every copy of a repeated text is dropped, because copies can disagree on their source.
+    unique = (data.text != "") & ~data.text.duplicated(keep=False)
+    return data[unique].reset_index(drop=True)
+
+
+def remove_duplicates(data: pd.DataFrame) -> pd.DataFrame:
+    """Drop empty texts, texts with conflicting labels, and repeated copies."""
+    data = data[data.text != ""]
+    labels = data.groupby("text")[["author", "phishing"]].transform("nunique")
+    consistent = labels.eq(1).all(axis=1)
+    return data[consistent].drop_duplicates("text").reset_index(drop=True)
+
+
+def near_duplicate_groups(texts: pd.Series, similarity: float = 0.85) -> np.ndarray:
+    """Give the same group number to texts linked by near-identical wording."""
+    vectors = TfidfVectorizer(analyzer="char", ngram_range=(4, 4)).fit_transform(texts)
+    neighbours = NearestNeighbors(radius=1 - similarity, metric="cosine").fit(vectors)
+    links = neighbours.radius_neighbors_graph(vectors)
+    return connected_components(links, directed=False)[1]
+
+
+def _read(path: Path, columns: list[str]) -> pd.DataFrame:
+    if not path.exists():
+        raise DatasetError(f"Missing {path}. Run 'phishstudy download' or see data/README.md.")
+    data = pd.read_csv(path)
+    missing = [column for column in columns if column not in data]
+    if missing:
+        raise DatasetError(f"{path} has no column named {', '.join(missing)}")
+    return data
+
+
+def _read_unquoted(path: Path) -> pd.Series:
+    """Read a file whose text has unquoted commas: the label follows the last one."""
+    if not path.exists():
+        raise DatasetError(f"Missing {path}. Run 'phishstudy download' or see data/README.md.")
+    texts = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines()[1:], start=2):
+        text, _, label = line.rpartition(",")
+        if label.strip() != "1":
+            raise DatasetError(f"{path}, line {number}: expected the label 1, found {label!r}")
+        texts.append(text.strip().strip('"'))
+    return pd.Series(texts)
+
+
+def _frame(texts: pd.Series, author: str, phishing: int) -> pd.DataFrame:
+    return pd.DataFrame({"text": texts.map(clean_text), "author": author, "phishing": phishing})
+=====FILE tests/conftest.py
+"""Small invented datasets. No real email text is used in the tests."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from phishstudy.data import FEATURES, GENERATORS
+
+LEGIT = ["agenda", "minutes", "lunch", "schedule", "library", "garden", "report", "travel"]
+PHISHING = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+HUMAN = ["hey", "thx", "cheers", "gonna", "btw", "yeah", "ok", "sorry"]
+MACHINE = ["furthermore", "additionally", "regarding", "sincerely", "ensure", "kindly", "hence"]
+
+
+@pytest.fixture
+def emails() -> pd.DataFrame:
+    """Forty distinct texts for each author and intent."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for author, style in (("human", HUMAN), ("machine", MACHINE)):
+        for phishing, topic in ((0, LEGIT), (1, PHISHING)):
+            for number in range(40):
+                words = [*rng.choice(style, 6), *rng.choice(topic, 4), f"id{author}{number}"]
+                rows.append((" ".join(words), author, phishing))
+    return pd.DataFrame(rows, columns=["text", "author", "phishing"])
+
+
+@pytest.fixture
+def features() -> pd.DataFrame:
+    """Random style features where machine emails score higher than human ones."""
+    rng = np.random.default_rng(0)
+    parts = []
+    for source, shift in {"corpus": 0.0, **dict.fromkeys(GENERATORS, 1.5)}.items():
+        part = pd.DataFrame(rng.normal(shift, 1, (80, len(FEATURES))), columns=FEATURES)
+        part["source"], part["machine"] = source, int(source != "corpus")
+        part["category"] = np.tile(["one", "two"], 40)
+        part["text"] = [f"{source} text {number}" for number in range(80)]
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+=====FILE tests/test_data.py
+import hashlib
+import zipfile
+
+import pandas as pd
+import pytest
+
+from phishstudy import data
+from phishstudy.data import DatasetError, Source
+
+
+def test_clean_text_removes_everything_that_is_not_wording():
+    raw = "Hi <b>Sam</b>, see https://example.com or a@example.com &amp; reply [Name] by 12  May"
+    assert data.clean_text(raw) == "hi sam , see or & reply by may"
+
+
+def test_duplicates_are_dropped_and_conflicts_removed_entirely():
+    emails = pd.DataFrame(
+        {
+            "text": ["same", "same", "conflict", "conflict", "", "alone"],
+            "author": ["human", "human", "human", "machine", "human", "human"],
+            "phishing": [0, 0, 1, 1, 0, 1],
+        }
+    )
+    assert data.remove_duplicates(emails).text.tolist() == ["same", "alone"]
+
+
+def test_near_copies_share_a_group():
+    texts = pd.Series(
+        [
+            "the quarterly meeting moves to thursday afternoon in the main hall",
+            "the quarterly meeting moves to thursday afternoon in the main hall!",
+            "please water the plants while everyone is away on holiday",
+        ]
+    )
+    groups = data.near_duplicate_groups(texts)
+    assert groups[0] == groups[1] != groups[2]
+
+
+def write_greco(root, legit_header="body", last_label="1"):
+    for folder in ("human-generated", "llm-generated"):
+        (root / "greco" / folder).mkdir(parents=True)
+    human, machine = root / "greco" / "human-generated", root / "greco" / "llm-generated"
+    (human / "legit.csv").write_text(f"{legit_header},label\nlunch on friday,0\n")
+    (human / "phishing.csv").write_text("body,label\nplaceholder one,1\n")
+    (machine / "legit.csv").write_text("text,label\nminutes attached,1\n")
+    (machine / "phishing.csv").write_text(
+        f"text,label\nplaceholder, with, commas,1\nplaceholder two,{last_label}\n"
+    )
+
+
+def test_greco_takes_intent_from_the_file_and_keeps_unquoted_commas(tmp_path):
+    write_greco(tmp_path)
+    emails = data.load_greco(tmp_path)
+    found = {(row.text, row.author, row.phishing) for row in emails.itertuples()}
+    assert ("minutes attached", "machine", 0) in found  # labelled 1 in the file
+    assert ("placeholder, with, commas", "machine", 1) in found
+
+
+def test_missing_dataset_explains_what_to_do(tmp_path):
+    with pytest.raises(DatasetError, match="phishstudy download"):
+        data.load_greco(tmp_path)
+
+
+def test_missing_column_is_named(tmp_path):
+    write_greco(tmp_path, legit_header="message")
+    with pytest.raises(DatasetError, match="no column named body"):
+        data.load_greco(tmp_path)
+
+
+def test_unexpected_label_reports_the_line(tmp_path):
+    write_greco(tmp_path, last_label="0")
+    with pytest.raises(DatasetError, match="line 3"):
+        data.load_greco(tmp_path)
+
+
+@pytest.fixture
+def archive(tmp_path, monkeypatch):
+    path = tmp_path / "small.zip"
+    with zipfile.ZipFile(path, "w") as bundle:
+        bundle.writestr("wanted.csv", "a\n1\n")
+        bundle.writestr("other.txt", "not needed")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setitem(data.SOURCES, "small", Source("unused", digest, ("wanted.csv",)))
+    return path
+
+
+def test_prepare_extracts_only_the_files_it_needs(archive, tmp_path):
+    data.prepare("small", tmp_path / "data", archive)
+    assert [path.name for path in (tmp_path / "data" / "small").iterdir()] == ["wanted.csv"]
+
+
+def test_prepare_rejects_a_changed_archive(archive, tmp_path):
+    archive.write_bytes(archive.read_bytes() + b"x")
+    with pytest.raises(DatasetError, match="does not match"):
+        data.prepare("small", tmp_path / "data", archive)
+=====COMMIT Add metrics and threshold selection
+=====FILE src/phishstudy/metrics.py
+"""Classification metrics and threshold selection."""
+
+import numpy as np
+from sklearn.metrics import roc_auc_score
+
+
+def rates(labels: np.ndarray, flagged: np.ndarray) -> dict[str, float]:
+    """F1, recall, precision and false-positive rate for the positive class."""
+    labels, flagged = np.asarray(labels).astype(bool), np.asarray(flagged).astype(bool)
+    if labels.shape != flagged.shape:
+        raise ValueError(f"Got {labels.size} labels but {flagged.size} predictions")
+    if labels.all() or not labels.any():
+        raise ValueError("Metrics need both positive and negative examples")
+    hits = int((labels & flagged).sum())
+    alarms = int((~labels & flagged).sum())
+    return {
+        "f1": 2 * hits / (labels.sum() + flagged.sum()),
+        "recall": hits / labels.sum(),
+        "precision": hits / flagged.sum() if flagged.any() else 0.0,
+        "fpr": alarms / (~labels).sum(),
+    }
+
+
+def evaluate(labels: np.ndarray, scores: np.ndarray, threshold: float = 0.5) -> dict[str, float]:
+    """Threshold metrics plus AUROC, which does not depend on the threshold."""
+    return {**rates(labels, scores >= threshold), "auroc": float(roc_auc_score(labels, scores))}
+
+
+def best_f1_threshold(labels: np.ndarray, scores: np.ndarray) -> float:
+    """Return the observed score that maximises F1. Ties go to the lowest score."""
+    labels, scores = np.asarray(labels).astype(bool), np.asarray(scores)
+    candidates = np.unique(scores)
+    f1 = [rates(labels, scores >= candidate)["f1"] for candidate in candidates]
+    return float(candidates[int(np.argmax(f1))])
+=====FILE tests/test_metrics.py
+import numpy as np
+import pytest
+from sklearn.metrics import f1_score, precision_score, recall_score
+
+from phishstudy.metrics import best_f1_threshold, evaluate, rates
+
+
+def test_rates_match_a_worked_example():
+    # 4 phishing (3 caught) and 6 legitimate (2 flagged)
+    labels = [1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    flagged = [1, 1, 1, 0, 1, 1, 0, 0, 0, 0]
+    assert rates(labels, flagged) == pytest.approx(
+        {"recall": 3 / 4, "precision": 3 / 5, "fpr": 2 / 6, "f1": 6 / 9}
+    )
+
+
+def test_rates_agree_with_scikit_learn():
+    rng = np.random.default_rng(1)
+    labels, flagged = rng.integers(0, 2, 200), rng.integers(0, 2, 200)
+    found = rates(labels, flagged)
+    assert found["f1"] == pytest.approx(f1_score(labels, flagged))
+    assert found["precision"] == pytest.approx(precision_score(labels, flagged))
+    assert found["recall"] == pytest.approx(recall_score(labels, flagged))
+
+
+def test_flagging_nothing_scores_zero_without_an_error():
+    assert rates([1, 0], [0, 0]) == {"f1": 0, "recall": 0, "precision": 0, "fpr": 0}
+
+
+@pytest.mark.parametrize("labels, flagged", [([1, 1], [1, 0]), ([1, 0, 1], [1, 0])])
+def test_rates_reject_unusable_input(labels, flagged):
+    with pytest.raises(ValueError):
+        rates(labels, flagged)
+
+
+def test_moving_the_threshold_changes_f1_but_not_auroc():
+    labels = np.array([0, 0, 0, 1, 1, 1])
+    scores = np.array([0.05, 0.1, 0.15, 0.2, 0.3, 0.4])  # perfect ranking, all below 0.5
+    default = evaluate(labels, scores)
+    reset = evaluate(labels, scores, best_f1_threshold(labels, scores))
+    assert (default["f1"], reset["f1"]) == (0, 1)
+    assert default["auroc"] == reset["auroc"] == 1
+=====COMMIT Add authorship shortcut and unseen generator experiments
+=====FILE src/phishstudy/experiment_a.py
+"""Experiment A: does a phishing classifier learn intent, or who wrote the email?
+
+Training size and class balance stay fixed. Only the link between authorship and
+phishing changes. Every model is tested on human and machine emails separately.
+"""
+
+from collections.abc import Callable, Iterator
+
+import numpy as np
+import pandas as pd
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.pipeline import make_pipeline
+
+from .data import near_duplicate_groups
+from .metrics import rates
+
+TRAINING_SIZE = 716
+FOLDS = 4
+SEEDS = range(42, 52)  # the first seed gives the report's main table
+
+# Training mix: (author, phishing) for each group of emails, in equal shares.
+CONDITIONS = {
+    "Human only": [("human", 0), ("human", 1)],
+    "Machine only": [("machine", 0), ("machine", 1)],
+    "Confounded": [("human", 0), ("machine", 1)],
+    "Balanced": [("human", 0), ("human", 1), ("machine", 0), ("machine", 1)],
+}
+
+CLASSIFIERS: dict[str, Callable] = {
+    "LR": lambda: LogisticRegression(C=1.0, max_iter=1000),
+    "MNB": lambda: MultinomialNB(alpha=1.0),
+}
+
+
+def splits(data: pd.DataFrame, seed: int) -> Iterator[tuple[int, pd.DataFrame, pd.DataFrame]]:
+    """Yield (fold, train, test) with near-copies kept on the same side."""
+    cells = data.author + data.phishing.astype(str)
+    folds = StratifiedGroupKFold(n_splits=FOLDS, shuffle=True, random_state=seed)
+    for fold, (train, test) in enumerate(folds.split(data, cells, data.group), start=1):
+        yield fold, data.iloc[train], data.iloc[test]
+
+
+def draw_training_set(
+    pool: pd.DataFrame, condition: str, size: int, random_state: int
+) -> pd.DataFrame:
+    """Sample an equal number of emails from each group in a condition."""
+    cells = CONDITIONS[condition]
+    share = size // len(cells)
+    parts = []
+    for author, phishing in cells:
+        available = pool[(pool.author == author) & (pool.phishing == phishing)]
+        if len(available) < share:
+            raise ValueError(f"{condition} needs {share} emails per group, found {len(available)}")
+        parts.append(available.sample(n=share, random_state=random_state))
+    return pd.concat(parts)
+
+
+def predict_all(data: pd.DataFrame, seed: int, size: int = TRAINING_SIZE) -> pd.DataFrame:
+    """Return one held-out prediction per email, condition and classifier."""
+    if "group" not in data:
+        data = data.assign(group=near_duplicate_groups(data.text))
+    results = []
+    for fold, pool, test in splits(data, seed):
+        for condition in CONDITIONS:
+            train = draw_training_set(pool, condition, size, random_state=seed + fold)
+            for name, build in CLASSIFIERS.items():
+                words = TfidfVectorizer(ngram_range=(1, 2), max_features=20_000)
+                model = make_pipeline(words, build()).fit(train.text, train.phishing)
+                results.append(
+                    test[["author", "phishing", "group"]].assign(
+                        seed=seed,
+                        fold=fold,
+                        condition=condition,
+                        model=name,
+                        score=model.predict_proba(test.text)[:, 1],
+                        flagged=model.predict(test.text),
+                    )
+                )
+    return pd.concat(results, ignore_index=True)
+
+
+def score(predictions: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    """Calculate metrics for every combination of the given columns."""
+    rows = []
+    for key, group in predictions.groupby(by, sort=False):
+        metrics = rates(group.phishing, group.flagged)
+        metrics["auroc"] = roc_auc_score(group.phishing, group.score)
+        rows.append(dict(zip(by, key, strict=True)) | {"n": len(group)} | metrics)
+    return pd.DataFrame(rows)
+
+
+def bootstrap_intervals(
+    predictions: pd.DataFrame, repeats: int = 2000, seed: int = 419
+) -> pd.DataFrame:
+    """95% intervals for each error rate, resampling groups of near-copies.
+
+    They cover the choice of test emails, not the choice of training emails.
+    """
+    predictions = predictions.assign(
+        wrong=(predictions.flagged != predictions.phishing).astype(int)
+    )
+    cells = ["model", "condition", "author", "phishing"]
+    grouped = predictions.groupby(["group", *cells]).wrong
+    wrong = grouped.sum().unstack(cells, fill_value=0)
+    total = grouped.size().unstack(cells, fill_value=0)
+    rng = np.random.default_rng(seed)
+    weights = rng.multinomial(len(wrong), np.full(len(wrong), 1 / len(wrong)), size=repeats)
+    samples = (weights @ wrong.to_numpy()) / (weights @ total.to_numpy())
+    low, high = np.quantile(samples, [0.025, 0.975], axis=0)
+    summary = wrong.columns.to_frame(index=False)
+    summary["error_rate"] = (wrong.sum() / total.sum()).to_numpy()
+    return summary.assign(low=low, high=high)
+=====FILE src/phishstudy/experiment_b.py
+"""Experiment B: can an authorship classifier handle an unseen generator?
+
+Every email is phishing. The classifier separates human from machine writing using
+17 style features. Each target generator has one test set shared by all conditions.
+"""
+
+from collections.abc import Callable
+
+import numpy as np
+import pandas as pd
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedGroupKFold, train_test_split
+from sklearn.naive_bayes import GaussianNB
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from .data import FEATURES, GENERATORS
+from .metrics import best_f1_threshold, evaluate
+
+TRAINING_SIZE = 1242  # per class
+SEEDS = range(42, 47)
+BUDGETS = (25, 50, 100, 200)  # labelled emails per class used to reset the threshold
+REPRESENTED = "Target represented"
+POOLED = "Other two pooled"
+
+CLASSIFIERS: dict[str, Callable] = {
+    "LR": lambda: LogisticRegression(C=1.0, max_iter=1000),
+    "GNB": GaussianNB,
+}
+
+
+def split(
+    emails: pd.DataFrame, strata: str, seed: int, group: bool
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Hold out 25%. With group=True, near-copies stay on the same side."""
+    if not group:
+        return train_test_split(emails, test_size=0.25, random_state=seed, stratify=emails[strata])
+    folds = StratifiedGroupKFold(n_splits=4, shuffle=True, random_state=seed)
+    train, test = next(folds.split(emails, emails[strata], emails.group))
+    return emails.iloc[train], emails.iloc[test]
+
+
+def run_split(
+    data: pd.DataFrame,
+    seed: int,
+    size: int = TRAINING_SIZE,
+    budgets: tuple[int, ...] = BUDGETS,
+    group: bool = False,
+) -> pd.DataFrame:
+    """Evaluate every target, training condition and classifier for one split."""
+    human_pool, human_test = split(data[data.machine == 0], "source", seed, group)
+    human_train = human_pool.sample(n=size, random_state=seed)
+    # Human emails for resetting the threshold are never used to fit a model.
+    human_spare = human_pool.drop(human_train.index)
+    pools, tests = {}, {}
+    for generator in GENERATORS:
+        emails = data[data.source == generator]
+        pools[generator], tests[generator] = split(emails, "category", seed, group)
+
+    rows = []
+    for target, target_name in GENERATORS.items():
+        others = [generator for generator in GENERATORS if generator != target]
+        humans = human_test.sample(n=len(tests[target]), random_state=seed)
+        test = pd.concat([tests[target], humans])
+        conditions = {REPRESENTED: pools[target].sample(n=size, random_state=seed)}
+        for other in others:
+            sample = pools[other].sample(n=size, random_state=seed)
+            conditions[f"{GENERATORS[other]} only"] = sample
+        conditions[POOLED] = pd.concat(
+            [pools[other].sample(n=size // 2, random_state=seed) for other in others]
+        )
+        for condition, machine_train in conditions.items():
+            train = pd.concat([human_train, machine_train])
+            for name, build in CLASSIFIERS.items():
+                model = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), build())
+                model.fit(train[FEATURES], train.machine)
+                scores = model.predict_proba(test[FEATURES])[:, 1]
+                key = {"seed": seed, "target": target_name, "condition": condition, "model": name}
+                rows.append(key | {"budget": 0} | evaluate(test.machine, scores))
+                if condition == REPRESENTED:
+                    continue
+                for budget in budgets:
+                    labelled = pd.concat(
+                        [
+                            pools[target].sample(n=budget, random_state=seed + budget),
+                            human_spare.sample(n=budget, random_state=seed + budget),
+                        ]
+                    )
+                    labelled_scores = model.predict_proba(labelled[FEATURES])[:, 1]
+                    threshold = best_f1_threshold(labelled.machine, labelled_scores)
+                    metrics = evaluate(test.machine, scores, threshold)
+                    rows.append(key | {"budget": budget} | metrics)
+    return pd.DataFrame(rows)
+
+
+def by_setting(results: pd.DataFrame) -> pd.DataFrame:
+    """Average metrics over targets and splits for each kind of training data."""
+    setting = np.select(
+        [results.condition == REPRESENTED, results.condition == POOLED],
+        ["Represented", "Pooled"],
+        default="Single source",
+    )
+    metrics = ["f1", "recall", "fpr", "auroc"]
+    return results.assign(setting=setting).groupby(["model", "setting", "budget"])[metrics].mean()
+
+
+def feature_shift(data: pd.DataFrame) -> pd.DataFrame:
+    """Mean difference from human phishing, in standard deviations of the whole corpus."""
+    human = data.loc[data.machine == 0, FEATURES].mean()
+    shift = {
+        name: (data.loc[data.source == generator, FEATURES].mean() - human) / data[FEATURES].std()
+        for generator, name in GENERATORS.items()
+    }
+    return pd.DataFrame(shift).rename_axis("feature").reset_index()
+=====FILE tests/test_experiments.py
+import pandas as pd
+import pytest
+
+from phishstudy import experiment_a, experiment_b
+from phishstudy.data import near_duplicate_groups
+
+
+@pytest.fixture
+def grouped(emails):
+    return emails.assign(group=near_duplicate_groups(emails.text))
+
+
+def test_a_training_and_test_never_share_near_copies(grouped):
+    tested = []
+    for _, train, test in experiment_a.splits(grouped, seed=42):
+        assert not set(train.group) & set(test.group)
+        tested += test.index.tolist()
+    assert sorted(tested) == grouped.index.tolist()  # every email is tested once
+
+
+@pytest.mark.parametrize("condition", experiment_a.CONDITIONS)
+def test_a_conditions_have_equal_size_and_class_balance(grouped, condition):
+    train = experiment_a.draw_training_set(grouped, condition, size=80, random_state=1)
+    assert len(train) == 80
+    assert train.phishing.mean() == 0.5
+    pairs = set(zip(train.author, train.phishing, strict=True))
+    assert pairs == set(experiment_a.CONDITIONS[condition])
+
+
+def test_a_too_few_emails_is_reported(grouped):
+    with pytest.raises(ValueError, match="needs 100"):
+        experiment_a.draw_training_set(grouped, "Confounded", size=200, random_state=1)
+
+
+def test_a_finds_a_shortcut_planted_in_synthetic_data(grouped):
+    predictions = experiment_a.predict_all(grouped, seed=42, size=56)
+    scores = experiment_a.score(predictions, ["model", "condition", "author"])
+    fpr = scores.set_index(["model", "condition", "author"]).fpr
+    assert fpr["LR", "Confounded", "machine"] > fpr["LR", "Balanced", "machine"] + 0.3
+
+
+def test_a_is_repeatable_and_intervals_contain_the_estimate(grouped):
+    first = experiment_a.predict_all(grouped, seed=42, size=56)
+    pd.testing.assert_frame_equal(first, experiment_a.predict_all(grouped, seed=42, size=56))
+    intervals = experiment_a.bootstrap_intervals(first, repeats=200)
+    assert len(intervals) == 2 * 4 * 2 * 2
+    assert (intervals.low <= intervals.error_rate).all()
+    assert (intervals.error_rate <= intervals.high).all()
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_b_covers_every_condition_and_keeps_auroc_fixed(features, group):
+    features["group"] = range(len(features))
+    results = experiment_b.run_split(features, seed=42, size=40, budgets=(5,), group=group)
+    # 3 targets x 2 models x (1 represented + 3 transfer conditions x 2 budgets)
+    assert len(results) == 3 * 2 * 7
+    keys = ["target", "condition", "model"]
+    assert results.groupby(keys).auroc.nunique().eq(1).all()
+    for row in results.itertuples():
+        assert row.condition != f"{row.target} only"  # the target is never a transfer source
+
+
+def test_b_grouped_split_separates_near_copies(features):
+    features["group"] = [number // 4 for number in range(len(features))]
+    human = features[features.machine == 0]
+    train, test = experiment_b.split(human, "source", seed=1, group=True)
+    assert not set(train.group) & set(test.group)
+    assert len(train) + len(test) == len(human)
+
+
+def test_b_feature_shift_is_measured_from_human_writing(features):
+    shift = experiment_b.feature_shift(features).set_index("feature")
+    assert (shift > 0.5).all().all()  # the fixture shifts every generator upwards
