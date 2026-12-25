@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: If you use this work, please cite it, and cite the two datasets listed in the README.
+title: "Do Phishing Detectors Generalize Across LLMs? Authorship Shortcuts and Generator Shift in LLM-Era Phishing Detection"
+type: software
+authors:
+  - given-names: Parmvir Singh
+    family-names: Dhillon
+    affiliation: Simon Fraser University
+  - given-names: Ahmed
+    family-names: Mohamad
+    affiliation: Simon Fraser University
+date-released: "2026-12-25"
+url: "https://github.com/DhillonSfu/llm-phishing-detection"
