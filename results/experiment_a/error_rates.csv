@@ -1,0 +1,33 @@
+model,condition,author,phishing,error_rate,low,high
+LR,Balanced,human,0,0.071429,0.021346,0.156167
+LR,Confounded,human,0,0.001429,0.000000,0.005038
+LR,Human only,human,0,0.074286,0.023562,0.159578
+LR,Machine only,human,0,0.960000,0.941580,0.977311
+MNB,Balanced,human,0,0.078571,0.028033,0.160473
+MNB,Confounded,human,0,0.007143,0.001603,0.013986
+MNB,Human only,human,0,0.035714,0.022623,0.049140
+MNB,Machine only,human,0,0.864286,0.825542,0.902203
+LR,Balanced,human,1,0.056485,0.035638,0.080264
+LR,Confounded,human,1,0.663180,0.610011,0.715152
+LR,Human only,human,1,0.041841,0.025258,0.061755
+LR,Machine only,human,1,0.039749,0.022421,0.058827
+MNB,Balanced,human,1,0.041841,0.024341,0.061227
+MNB,Confounded,human,1,0.391213,0.341846,0.443465
+MNB,Human only,human,1,0.035565,0.020078,0.053306
+MNB,Machine only,human,1,0.140167,0.109012,0.171645
+LR,Balanced,machine,0,0.064646,0.048618,0.081512
+LR,Confounded,machine,0,0.994949,0.989888,0.998991
+LR,Human only,machine,0,0.875758,0.853237,0.896843
+LR,Machine only,machine,0,0.028283,0.017698,0.040126
+MNB,Balanced,machine,0,0.126263,0.102611,0.149064
+MNB,Confounded,machine,0,1.000000,1.000000,1.000000
+MNB,Human only,machine,0,0.918182,0.899511,0.935330
+MNB,Machine only,machine,0,0.024242,0.013766,0.035899
+LR,Balanced,machine,1,0.076000,0.059545,0.093478
+LR,Confounded,machine,1,0.007000,0.002041,0.012623
+LR,Human only,machine,1,0.183000,0.158935,0.208340
+LR,Machine only,machine,1,0.020000,0.011869,0.028544
+MNB,Balanced,machine,1,0.059000,0.044571,0.073813
+MNB,Confounded,machine,1,0.000000,0.000000,0.000000
+MNB,Human only,machine,1,0.112000,0.093253,0.133208
+MNB,Machine only,machine,1,0.045000,0.031860,0.058060

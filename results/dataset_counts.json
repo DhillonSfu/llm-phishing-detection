@@ -1,0 +1,14 @@
+{
+  "greco": {
+    "human legitimate": 700,
+    "human phishing": 478,
+    "machine legitimate": 990,
+    "machine phishing": 1000
+  },
+  "gutierrez": {
+    "DeepSeek 3.2": 1665,
+    "GPT-4.1": 1665,
+    "Human": 4584,
+    "Llama 3.3 70B": 1656
+  }
+}
