@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Do phishing detectors generalize across LLMs?</title>
+<meta name="description" content="Interactive results from a CMPT 419 research project at Simon Fraser University on authorship shortcuts and unseen generators in phishing detection.">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#faf9f5;color:#152e32;font:17px/1.6 system-ui,sans-serif}
+nav,main,footer{width:min(980px,90%);margin:auto}
+nav,footer{display:flex;gap:8px 24px;flex-wrap:wrap;justify-content:space-between;padding:22px 0;font-size:15px}
+a{color:#00665c;font-weight:600;text-underline-offset:4px}
+header{padding:36px 0 28px}
+h1,h2{font-family:Georgia,serif;font-weight:400;letter-spacing:-.02em;line-height:1.12;margin:0 0 16px}
+h1{font-size:clamp(36px,6vw,60px)}
+h2{font-size:32px}
+h3{font-size:16px;margin:0}
+p{max-width:66ch;margin:0 0 16px}
+section{border-top:1px solid #c8d2ca;padding:36px 0}
+.controls{display:flex;flex-wrap:wrap;gap:18px 32px;margin:22px 0}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+legend{font-size:14px;color:#4a6266;margin-bottom:6px;padding:0}
+.choices{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-size:15px;padding:7px 14px;border:1px solid #9db3ac;border-radius:6px;background:#fff;color:#152e32;cursor:pointer}
+button:hover{border-color:#12554d}
+button[aria-pressed=true]{background:#12554d;border-color:#12554d;color:#fff}
+button:focus-visible{outline:3px solid #257de0;outline-offset:2px}
+.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.cell{background:#fff;border:1px solid #d8dfdb;border-radius:10px;padding:16px}
+.dots{margin-top:12px;display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin-bottom:12px}
+.dots i{aspect-ratio:1;border-radius:50%;background:#cfe0f5}
+.dots i.bad{background:#f47230}
+.rate{font-size:26px;font-weight:650;line-height:1.2}
+.rate small{display:block;font-size:14px;font-weight:400;color:#4a6266}
+.key{font-size:14px;color:#4a6266;margin-top:14px}
+.key i{display:inline-block;width:11px;height:11px;border-radius:50%;margin:0 6px 0 14px}
+.key i:first-child{margin-left:0}
+.summary{border-left:3px solid #12554d;padding:2px 0 2px 16px;margin:20px 0 0;min-height:56px}
+.scroll{overflow-x:auto}
+table{border-collapse:separate;border-spacing:3px;width:100%;min-width:560px;font-variant-numeric:tabular-nums}
+th{font-size:14px;font-weight:600;padding:8px;text-align:left}
+thead th{color:#4a6266;font-weight:500;text-align:center}
+thead th:first-child{text-align:left}
+td{text-align:center;padding:13px 8px;border-radius:5px;background:#fff}
+ul{padding-left:20px;max-width:66ch}
+li{margin-bottom:8px}
+@media(max-width:800px){.cells{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:600px){table{min-width:0}th,td{font-size:13px;padding:9px 4px}thead span{display:none}}
+@media(max-width:420px){.cells{gap:10px}.cell{padding:12px}}
+</style>
+</head>
+<body>
+<nav><a href="https://dhillonsfu.github.io/DhillonSfu/">Parmvir Dhillon's portfolio</a><a href="https://github.com/DhillonSfu/llm-phishing-detection">Code and methods on GitHub</a></nav>
+<main>
+<header>
+<h1>Do phishing detectors generalize across LLMs?</h1>
+<p>Not always, and a good test score can hide it. We trained the same phishing filter on different mixes of human and AI-written email. One mix flagged <b>99.5%</b> of legitimate AI-written messages. A balanced mix of the same size flagged <b>6.5%</b>.</p>
+<p>Research by Parmvir Singh Dhillon and Ahmed Mohamad for CMPT 419 at Simon Fraser University. The page shows aggregate results only and does not analyse email.</p>
+</header>
+
+<section aria-labelledby="a">
+<h2 id="a">Choose what the filter learns from</h2>
+<p>Every option trains on 716 emails, half of them phishing. Each dot below is one in 100 test emails of that kind.</p>
+<div class="controls">
+<fieldset><legend>Training emails</legend><div class="choices" id="mix"></div></fieldset>
+<fieldset><legend>Model</legend><div class="choices" id="modelA"></div></fieldset>
+</div>
+<div class="cells" id="cells"></div>
+<p class="key"><i style="background:#f47230"></i>Wrong<i style="background:#cfe0f5"></i>Right</p>
+<p class="summary" id="saysA" aria-live="polite"></p>
+</section>
+
+<section aria-labelledby="b">
+<h2 id="b">Then a new generator appears</h2>
+<p>This is a separate question: was a phishing email written by a person or a machine? Rows show what the model trained on, and columns show the generator it was tested on. "Labelled emails" are examples from the new generator, used only to reset the decision threshold.</p>
+<div class="controls">
+<fieldset><legend>Labelled emails per class</legend><div class="choices" id="budget"></div></fieldset>
+<fieldset><legend>Measure</legend><div class="choices" id="metric"></div></fieldset>
+<fieldset><legend>Model</legend><div class="choices" id="modelB"></div></fieldset>
+</div>
+<div class="scroll"><table id="table"></table></div>
+<p class="summary" id="saysB" aria-live="polite"></p>
+</section>
+
+<section aria-labelledby="c">
+<h2 id="c">What this does and doesn't show</h2>
+<ul>
+<li><b>How a dataset is built can matter more than the model.</b> If every AI-written example is phishing, a filter can learn "AI-written means phishing".</li>
+<li><b>Look at each group separately.</b> The confounded filter catches 99% of AI-written phishing, which sounds excellent until you see its false alarms.</li>
+<li><b>The two experiments can't be combined.</b> No public dataset we found has both legitimate and phishing email labelled by generator, so phishing detection on a named unseen generator is still untested.</li>
+<li><b>The test sets are roughly balanced.</b> Real inboxes contain far less phishing, so precision would be lower in practice.</li>
+</ul>
+<p>Data: <a href="https://www.kaggle.com/datasets/francescogreco97/human-llm-generated-phishing-legitimate-emails">Greco et al.</a> and <a href="https://doi.org/10.5281/zenodo.20250116">Gutierrez et al.</a> This page was added after the course.</p>
+</section>
+</main>
+<footer><a href="https://github.com/DhillonSfu/llm-phishing-detection">View the code</a><span>Course project, not peer reviewed</span></footer>
+<script src="data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const pct = (value, digits = 1) => (value * 100).toFixed(digits) + "%";
+const state = {mix: "Confounded", modelA: "LR", modelB: "LR", budget: 0, metric: "f1"};
+const LR = ["LR", "Logistic regression"];
+const options = {
+  mix: [["Human only", "Human only"], ["Machine only", "Machine only"], ["Confounded", "Confounded"], ["Balanced", "Balanced"]],
+  modelA: [LR, ["MNB", "Naive Bayes"]],
+  modelB: [LR, ["GNB", "Naive Bayes"]],
+  budget: [0, 25, 50, 100, 200].map(n => [n, n || "None"]),
+  metric: [["f1", "F1"], ["recall", "Machine caught"], ["fpr", "False alarms"], ["auroc", "AUROC"]],
+};
+const kinds = [["machine", 0, "Legitimate, by a machine", "wrongly flagged"], ["human", 0, "Legitimate, by a human", "wrongly flagged"], ["machine", 1, "Phishing, by a machine", "missed"], ["human", 1, "Phishing, by a human", "missed"]];
+const targets = ["GPT-4.1", "DeepSeek 3.2", "Llama 3.3 70B"];
+const conditions = ["Target represented", ...targets.map(t => t + " only"), "Other two pooled"];
+const lessons = {
+  "Human only": "It handles human email well, but the lesson does not carry over: most legitimate machine-written email is flagged.",
+  "Machine only": "The mirror image. It handles machine email well, but flags most legitimate human email.",
+  "Confounded": "Every legitimate example is human-written and every phishing example is machine-written, so it learned who wrote the email, not whether it is phishing.",
+  "Balanced": "Authorship no longer predicts the answer, so the filter has to use other cues. It is the only mix that works on all four kinds.",
+};
+
+function drawA() {
+  $("cells").innerHTML = kinds.map(([author, phishing, title, verb]) => {
+    const row = STUDY.errors.find(r => r.model === state.modelA && r.condition === state.mix && r.author === author && r.phishing === phishing);
+    const wrong = Math.round(row.error_rate * 100);
+    const dots = Array.from({length: 100}, (_, i) => `<i${i < wrong ? ' class="bad"' : ""}></i>`).join("");
+    return `<div class="cell"><h3>${title}</h3><div class="dots" aria-hidden="true">${dots}</div><div class="rate">${pct(row.error_rate)}<small>${verb}</small><small>95% interval ${pct(row.low, 0)}–${pct(row.high, 0)}</small></div></div>`;
+  }).join("");
+  $("saysA").textContent = lessons[state.mix];
+}
+
+function drawB() {
+  const {metric, modelB, budget} = state;
+  const find = (condition, target) => STUDY.transfer.find(r => r.model === modelB && r.condition === condition && r.target === target && r.budget === (condition === conditions[0] ? 0 : budget));
+  const shade = value => {
+    const good = metric === "fpr" ? 1 - value / 0.25 : (value - 0.5) / 0.5;
+    const t = Math.max(0, Math.min(1, good));
+    // Orange for poor, pale for middling, green for good. Dark text reads on all three.
+    const [from, to, part] = t < 0.5 ? [[246, 160, 118], [250, 246, 238], t * 2] : [[250, 246, 238], [132, 203, 180], t * 2 - 1];
+    return `background:rgb(${from.map((start, i) => Math.round(start + (to[i] - start) * part))})`;
+  };
+  const body = conditions.map(condition => `<tr><th scope="row">${condition}</th>` + targets.map(target => {
+    const row = find(condition, target);
+    if (!row) return "<td>–</td>";
+    const text = metric === "recall" || metric === "fpr" ? pct(row[metric]) : row[metric].toFixed(3);
+    return `<td style="${shade(row[metric])}">${text}</td>`;
+  }).join("") + "</tr>").join("");
+  $("table").innerHTML = `<thead><tr><th scope="col">Trained on</th>${targets.map(t => `<th scope="col"><span>Tested on </span>${t}</th>`).join("")}</tr></thead><tbody>${body}</tbody>`;
+  const before = STUDY.transfer.find(r => r.model === modelB && r.condition === "GPT-4.1 only" && r.target === targets[2] && r.budget === 0);
+  const now = find("GPT-4.1 only", targets[2]);
+  $("saysB").textContent = budget
+    ? `From GPT-4.1 to Llama, F1 rises from ${before.f1.toFixed(3)} to ${now.f1.toFixed(3)} with ${budget} labelled emails per class. False alarms move from ${pct(before.fpr)} to ${pct(now.fpr)}. AUROC stays at ${now.auroc.toFixed(3)}, because a threshold cannot change the ranking.`
+    : `From GPT-4.1 to Llama, the model catches only ${pct(now.recall)} of machine-written emails, yet AUROC is ${now.auroc.toFixed(3)}. It still ranks most emails correctly, but the cut-off is in the wrong place.`;
+}
+
+for (const [name, choices] of Object.entries(options)) {
+  for (const [value, label] of choices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("aria-pressed", state[name] === value);
+    button.onclick = () => {
+      state[name] = value;
+      for (const other of $(name).children) other.setAttribute("aria-pressed", other === button);
+      name === "mix" || name === "modelA" ? drawA() : drawB();
+    };
+    $(name).append(button);
+  }
+}
+drawA();
+drawB();
+</script>
+</body>
+</html>
