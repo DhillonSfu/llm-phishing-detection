@@ -1,0 +1,53 @@
+{
+  "source": "Tables 1-3 and section 4.4 of the course report, December 8, 2026",
+  "experiment_a": {
+    "columns": ["machine f1", "machine recall", "machine fpr", "machine auroc", "human f1", "human recall", "human fpr", "human auroc"],
+    "LR": {
+      "Human only": [0.609, 0.817, 0.876, 0.491, 0.929, 0.958, 0.074, 0.992],
+      "Machine only": [0.976, 0.980, 0.028, 0.997, 0.571, 0.960, 0.960, 0.485],
+      "Confounded": [0.667, 0.993, 0.995, 0.600, 0.500, 0.337, 0.001, 0.969],
+      "Balanced": [0.929, 0.924, 0.065, 0.983, 0.923, 0.944, 0.071, 0.990]
+    },
+    "MNB": {
+      "Human only": [0.635, 0.888, 0.918, 0.518, 0.956, 0.964, 0.036, 0.995],
+      "Machine only": [0.965, 0.955, 0.024, 0.993, 0.550, 0.860, 0.864, 0.545],
+      "Confounded": [0.669, 1.000, 1.000, 0.639, 0.752, 0.609, 0.007, 0.977],
+      "Balanced": [0.911, 0.941, 0.126, 0.972, 0.926, 0.958, 0.079, 0.993]
+    }
+  },
+  "experiment_b": {
+    "columns": ["GPT-4.1 f1", "GPT-4.1 auroc", "DeepSeek 3.2 f1", "DeepSeek 3.2 auroc", "Llama 3.3 70B f1", "Llama 3.3 70B auroc"],
+    "LR": {
+      "Target represented": [0.971, 0.989, 0.959, 0.979, 0.928, 0.963],
+      "GPT-4.1 only": [null, null, 0.920, 0.976, 0.652, 0.933],
+      "DeepSeek 3.2 only": [0.964, 0.984, null, null, 0.660, 0.914],
+      "Llama 3.3 70B only": [0.927, 0.970, 0.886, 0.942, null, null],
+      "Other two pooled": [0.948, 0.982, 0.917, 0.960, 0.670, 0.921]
+    },
+    "GNB": {
+      "Target represented": [0.989, 0.999, 0.989, 0.999, 0.982, 0.998],
+      "GPT-4.1 only": [null, null, 0.987, 0.998, 0.838, 0.983],
+      "DeepSeek 3.2 only": [0.973, 0.997, null, null, 0.700, 0.965],
+      "Llama 3.3 70B only": [0.819, 0.963, 0.731, 0.965, null, null],
+      "Other two pooled": [0.960, 0.991, 0.972, 0.996, 0.810, 0.975]
+    }
+  },
+  "recalibration": {
+    "columns": [0, 25, 50, 100, 200],
+    "LR": {
+      "Single source": [0.835, 0.903, 0.910, 0.916, 0.916],
+      "Pooled": [0.845, 0.904, 0.912, 0.918, 0.916]
+    },
+    "GNB": {
+      "Single source": [0.841, 0.920, 0.931, 0.932, 0.936],
+      "Pooled": [0.914, 0.945, 0.952, 0.951, 0.952]
+    }
+  },
+  "feature_shift": {
+    "columns": ["GPT-4.1", "DeepSeek 3.2", "Llama 3.3 70B"],
+    "time_pressure_density": [0.91, 1.01, 0.21],
+    "mean_word_len": [1.04, 1.15, 0.49],
+    "cta_density": [1.35, 1.22, 0.74],
+    "first_person_ratio": [-0.15, -0.40, 0.61]
+  }
+}
